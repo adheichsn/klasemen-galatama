@@ -7,7 +7,7 @@ import { FALLBACK_POLL_MS, reconnectDelay } from "@/lib/realtime-policy";
 
 /**
  * LISTEN/NOTIFY is a low-latency hint, not the source of truth. Fresh scores are
- * always fetched through the filtered public server page. The visible tab keeps
+ * always fetched through the filtered public server page. Event monitors keep
  * polling even when SSE is healthy, so missed hints / serverless restarts recover.
  */
 export default function PublicAutoRefresh({
@@ -33,16 +33,24 @@ export default function PublicAutoRefresh({
     let lastRefresh = 0;
     const visible = () => document.visibilityState === "visible";
 
-    const queueRefresh = (delayMs = 250) => {
-      if (!alive || !visible() || refreshTimer) return;
-      // Coalesce bursts and avoid overlapping SSE/visibility/poll refresh calls.
+    let suspended = false;
+    // A spectator window may be covered by the admin window throughout a match.
+    const monitoring = () => alive && !suspended && (!!eventId || visible());
+    const refresh = () => {
+      refreshTimer = null;
+      if (!monitoring()) return;
+      lastRefresh = Date.now();
+      router.refresh();
+    };
+    const queueRefresh = (delayMs = 0) => {
+      if (!monitoring()) return;
       const wait = Math.max(delayMs, 900 - (Date.now() - lastRefresh));
-      refreshTimer = setTimeout(() => {
-        refreshTimer = null;
-        if (!alive || !visible()) return;
-        lastRefresh = Date.now();
-        router.refresh();
-      }, wait);
+      if (wait <= 0) {
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refresh();
+      } else if (!refreshTimer) {
+        refreshTimer = setTimeout(refresh, wait);
+      }
     };
 
     const closeSource = () => {
@@ -59,8 +67,7 @@ export default function PublicAutoRefresh({
     };
     const connect = () => {
       if (
-        !alive ||
-        !visible() ||
+        !monitoring() ||
         !eventId ||
         !streamingEnabled ||
         typeof EventSource === "undefined" ||
@@ -78,7 +85,9 @@ export default function PublicAutoRefresh({
         // Catch any updates missed between SSR and the successful subscription.
         queueRefresh(0);
       });
-      next.addEventListener("update", () => queueRefresh(220));
+      next.addEventListener("update", () => {
+        if (source === next) queueRefresh(0);
+      });
       next.addEventListener("degraded", () => {
         if (alive && source === next) setConnected(false);
         // Keep this SSE open: the broker may reconnect without changing HTTP.
@@ -87,7 +96,7 @@ export default function PublicAutoRefresh({
         if (!alive || source !== next) return;
         setConnected(false);
         closeSource();
-        if (!visible() || retryTimer) return;
+        if (!monitoring() || retryTimer) return;
         const delay = reconnectDelay(retries++, Math.random());
         retryTimer = setTimeout(() => {
           retryTimer = null;
@@ -100,24 +109,35 @@ export default function PublicAutoRefresh({
       next.onerror = retry;
     };
 
-    const onVisibilityChange = () => {
-      if (!visible()) {
-        closeSource();
-        clearRetry();
-        setConnected(false);
-        return;
-      }
+    const recover = () => {
+      if (!monitoring()) return;
+      clearRetry();
       queueRefresh(0);
-      retries = 0;
       connect();
+    };
+    const onVisibilityChange = () => {
+      if (visible()) recover();
+    };
+    const onPageHide = () => {
+      suspended = true;
+      closeSource();
+      clearRetry();
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = null;
+      setConnected(false);
+    };
+    const onPageShow = () => {
+      suspended = false;
+      recover();
     };
     const poll = window.setInterval(
       () => queueRefresh(0),
       Math.max(5000, intervalMs),
     );
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("online", onVisibilityChange);
-    window.addEventListener("pageshow", onVisibilityChange);
+    window.addEventListener("online", recover);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pagehide", onPageHide);
     connect();
     return () => {
       alive = false;
@@ -125,8 +145,9 @@ export default function PublicAutoRefresh({
       clearRetry();
       if (refreshTimer) clearTimeout(refreshTimer);
       window.clearInterval(poll);
-      window.removeEventListener("online", onVisibilityChange);
-      window.removeEventListener("pageshow", onVisibilityChange);
+      window.removeEventListener("online", recover);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [eventId, intervalMs, router, streamingEnabled]);

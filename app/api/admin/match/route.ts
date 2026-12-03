@@ -1,3 +1,4 @@
+import { dashboardSnapshot } from "@/lib/admin-dashboard";
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import {
@@ -39,6 +40,7 @@ export async function POST(request: NextRequest) {
     return reply({ error: "Aksi pertandingan tidak valid." }, 400);
   const { revision, operationId, eventId, command } = body;
   try {
+    const compact = request.nextUrl.searchParams.get("view") === "dashboard";
     const recover = async () => {
       // Both the receipt and the write commit in one database transaction.
       const done = await committedMatchAction(
@@ -49,7 +51,7 @@ export async function POST(request: NextRequest) {
       const snapshot = await getArenaSnapshot();
       return reply(
         {
-          snapshot,
+          snapshot: compact ? dashboardSnapshot(snapshot) : snapshot,
           ...(done
             ? {}
             : {
@@ -84,6 +86,7 @@ export async function POST(request: NextRequest) {
       return "invalid" in result
         ? reply({ error: result.invalid }, 422)
         : await recover();
+    if (compact) return reply({ snapshot: dashboardSnapshot(result) });
     const saved = result.data.events.find((e) => e.id === eventId)!;
     return reply({
       revision: result.revision,

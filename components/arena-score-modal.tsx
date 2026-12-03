@@ -1,4 +1,5 @@
 "use client";
+import { catchKey } from "@/lib/admin-dashboard";
 import { useActionDialog } from "@/components/ui/action-dialog";
 import { useMatchRemaining } from "@/hooks/use-match-clock";
 import { avatarProfile, participantAvatarTarget } from "@/lib/avatar-identity";
@@ -162,7 +163,9 @@ export default function ScoreModal({
         );
         return;
       }
-      const recentDuplicate = e.entries.some(
+      const summary = store.summaries[e.id];
+      const recentTime = summary?.recent[catchKey(player, fish, quantity, bonuses)] ?? 0;
+      const recentDuplicate = summary ? Date.now() - recentTime < 45_000 : e.entries.some(
         (entry) =>
           entry.kind === "catch" &&
           entry.participantId === player &&
@@ -305,6 +308,21 @@ export default function ScoreModal({
                   </button>
                 ))}
               </div>
+              {kind === "catch" && e.status === "live" && !e.historical && remaining === 0 && (
+                <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  <strong>Waktu pertandingan habis. Isianmu masih tersedia.</strong>
+                  <p>Untuk ikan yang sudah didapat sebelum waktu habis, lengkapi isian lalu tinjau koreksi sebelum finalisasi. Koreksi menambah poin saja. Periksa riwayat jika pengiriman sebelumnya belum terkonfirmasi.</p>
+                  <button type="button" disabled={!calculated || !selected || !calculated.delta || store.matchBusy}
+                    className={actionStyle} onClick={() => {
+                      if (!calculated) return;
+                      const details = [calculated.fish.name + " ×" + quantity, ...calculated.bonuses.map(b => b.name), catchRef.trim()].filter(Boolean);
+                      setManual(String(calculated.delta));
+                      setReason(("Laporan sebelum waktu habis: " + details.join(", ")).slice(0, 300));
+                      setKind("manual");
+                      setError("");
+                    }}>Tinjau koreksi poin</button>
+                </section>
+              )}
               {savedMessage && (
                 <div
                   role="status"

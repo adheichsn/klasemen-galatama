@@ -41,11 +41,15 @@ import {
   calculateCatch,
 } from "@/lib/arena-rules";
 
+import type { DashboardSummaries } from "@/lib/admin-dashboard";
+
 export function useArena() {
   const [data, setData] = useState<ArenaData>(initialArena);
   const [ready, setReady] = useState(false);
   const [migrated, setMigrated] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [summaries, setSummaries] = useState<DashboardSummaries>({});
+  const compact = Object.keys(summaries).length > 0;
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [eventBusy, setEventBusy] = useState(false);
@@ -62,7 +66,7 @@ export function useArena() {
     let cancelled = false;
     async function loadServer() {
       try {
-        const response = await fetch("/api/admin/state", {
+        const response = await fetch("/api/admin/state?view=dashboard", {
           cache: "no-store",
           credentials: "same-origin",
         });
@@ -72,7 +76,7 @@ export function useArena() {
               ? "Sesi panitia habis. Login ulang."
               : "Tidak bisa terhubung ke database. Pastikan DATABASE_URL dan db/schema.sql sudah disiapkan.",
           );
-        const snapshot: { data: unknown; revision: number } =
+        const snapshot: { data: unknown; revision: number; summaries: DashboardSummaries } =
           await response.json();
         if (
           !validArena(snapshot.data) ||
@@ -81,6 +85,7 @@ export function useArena() {
         )
           throw new Error("Data dari server tidak valid.");
         if (cancelled) return;
+        setSummaries(snapshot.summaries);
         setData(snapshot.data);
         persistedEntryIds.current = new Set(
           snapshot.data.events.flatMap((ev) =>
@@ -127,7 +132,7 @@ export function useArena() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   const save = async () => {
-    if (!ready || saving || eventBusy || !dirty) return false;
+    if (compact || !ready || saving || eventBusy || !dirty) return false;
     const snapshot = dataRef.current;
     setSaving(true);
     setSaveError("");
@@ -174,6 +179,7 @@ export function useArena() {
       const parsed: unknown = JSON.parse(raw);
       const converted = validArena(parsed) ? parsed : migrateLegacy(parsed);
       if (!converted || !converted.events.length) return false;
+      setSummaries({});
       setData(converted);
       setMigrated(true);
       return true;
@@ -204,7 +210,7 @@ export function useArena() {
     matchLock.current = true;
     setMatchBusy(true);
     try {
-      const response = await fetch("/api/admin/match", {
+      const response = await fetch(compact ? "/api/admin/match?view=dashboard" : "/api/admin/match", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -229,6 +235,7 @@ export function useArena() {
           : fresh;
         skipDirtyEffect.current = true;
         dataRef.current = updated;
+        setSummaries(result.snapshot.summaries || {});
         setData(updated);
         setRevision(result.snapshot.revision);
         persistedEntryIds.current = new Set(
@@ -268,6 +275,32 @@ export function useArena() {
       setMatchBusy(false);
     }
   };
+  const requireFull = async (): Promise<ArenaData | null> => {
+    if (!compact) return dataRef.current;
+    if (matchLock.current || dirty) return null;
+    matchLock.current = true;
+    setEventBusy(true);
+    try {
+      const response = await fetch("/api/admin/state", { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const snapshot = await response.json();
+      if (!validArena(snapshot.data) || !Number.isSafeInteger(snapshot.revision)) throw new Error();
+      const next: ArenaData = snapshot.data;
+      skipDirtyEffect.current = true;
+      dataRef.current = next;
+      persistedEntryIds.current = new Set(next.events.flatMap(e => e.entries.map(row => row.id)));
+      setRevision(snapshot.revision);
+      setSummaries({});
+      setData(next);
+      return next;
+    } catch {
+      setSaveError("Gagal memuat riwayat lengkap. Coba lagi.");
+      return null;
+    } finally {
+      matchLock.current = false;
+      setEventBusy(false);
+    }
+  };
   const update = (fn: (e: ArenaEvent) => ArenaEvent, allowFinished = false) =>
     setData((prev) => ({
       ...prev,
@@ -282,7 +315,7 @@ export function useArena() {
     if (id === data.activeEventId || !data.events.some((e) => e.id === id))
       return;
     skipDirtyEffect.current = true;
-    setData({ ...data, activeEventId: id });
+    setData(prev => ({ ...prev, activeEventId: id }));
   };
   const create = (mode: EventMode = "solo") => {
     const e = newEvent(`Galatama ${mode.toUpperCase()} Baru`, mode);
@@ -920,10 +953,12 @@ export function useArena() {
   const importBackup = (value: unknown) => {
     const candidate = validArena(value) ? value : migrateLegacy(value);
     if (!candidate || !candidate.events.length) return false;
+    setSummaries({});
     setData(candidate);
     return true;
   };
   return {
+    summaries, requireFull,
     allowConfirmedExit: () => {
       confirmedExit.current = true;
     },

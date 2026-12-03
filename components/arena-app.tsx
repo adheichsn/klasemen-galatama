@@ -140,14 +140,16 @@ function EventTile({
   onDuplicate,
   onDelete,
   admin,
+  ranks,
 }: {
   e: ArenaEvent;
   onOpen: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
+  ranks?: ReturnType<typeof standings>;
   admin: boolean;
 }) {
-  const rank = standings(e);
+  const rank = ranks ?? standings(e);
   return (
     <motion.article
       initial={{ opacity: 0, y: 9 }}
@@ -332,8 +334,42 @@ export default function ArenaApp() {
   );
   const [selectedSquad, setSelectedSquad] = useState("");
   const [notice, setNotice] = useState("");
-  const [history, setHistory] = useState({ eventId: e.id, limit: 6 });
-  const historyLimit = history.eventId === e.id ? history.limit : 6;
+  const summary = store.summaries[e.id];
+  const historyKey = JSON.stringify([e.id, store.revision]);
+  const [history, setHistory] = useState({ key: "", rows: [] as ArenaEvent["entries"], cancelled: [] as string[], limit: 6 });
+  const historyLock = useRef(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const currentPage = history.key === historyKey ? history : undefined;
+  const historyLimit = currentPage?.limit ?? 6;
+  const rows = summary ? [...e.entries, ...(currentPage?.rows || [])] : e.entries.slice(0, historyLimit);
+  const loadMore = async () => {
+    if (historyLock.current) return;
+    const limit = historyLimit + 25;
+    if (!summary) {
+      setHistory({key: historyKey, rows: [], cancelled: [], limit});
+      return;
+    }
+    historyLock.current = true;
+    setLoadingHistory(true);
+    try {
+      const query = new URLSearchParams({view: "history", event: e.id, revision: String(store.revision), offset: String(rows.length)});
+      const response = await fetch("/api/admin/state?" + query, {cache: "no-store"});
+      if (response.status === 409) {
+        await store.requireFull();
+        setNotice("Riwayat berubah. Periksa daftar terbaru sebelum melanjutkan.");
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const page = await response.json();
+      setHistory({key: historyKey, limit, rows: [...(currentPage?.rows || []), ...page.rows],
+        cancelled: [...(currentPage?.cancelled || []), ...page.cancelled]});
+    } catch {
+      setNotice("Riwayat belum termuat. Coba lagi.");
+    } finally {
+      historyLock.current = false;
+      setLoadingHistory(false);
+    }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const manageEvent = async (
     id: string,
@@ -366,13 +402,15 @@ export default function ArenaApp() {
       return;
     await manageEvent(event.id, "trash");
   };
-  const go = (to: Page) => {
+  const go = async (to: Page) => {
+    if (to !== "home" && !(await store.requireFull())) return;
     setPage(to);
     setMobileMenu(false);
     setSearch("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const select = (id: string) => {
+  const select = async (id: string) => {
+    if (!(await store.requireFull())) return;
     store.setActive(id);
     go("home");
   };
@@ -415,7 +453,7 @@ export default function ArenaApp() {
     }
     if (next === "finished") {
       if (e.status !== "live") return;
-      setFinalReviewOpen(true);
+      if (await store.requireFull()) setFinalReviewOpen(true);
       return;
     }
     if (next === "live")
@@ -454,15 +492,16 @@ export default function ArenaApp() {
       if (fileRef.current) fileRef.current.value = "";
     }
   };
-  const ranking = useMemo(() => standings(e), [e]);
+  const ranking = useMemo(() => summary?.ranking ?? standings(e), [e, summary]);
   const found = ranking.filter((p) =>
     `${p.name} ${p.subtitle}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const totalScore = e.entries.reduce((a, b) => a + b.delta, 0);
+  const totalScore = summary?.points ?? e.entries.reduce((a, b) => a + b.delta, 0);
   const cancelled = new Set(
     e.entries.filter((x) => x.reversesEntryId).map((x) => x.reversesEntryId),
   );
-  const catchCount = e.entries
+  for (const id of [...(summary?.cancelled || []), ...(currentPage?.cancelled || [])]) cancelled.add(id);
+  const catchCount = summary?.catches ?? e.entries
     .filter((x) => x.kind === "catch" && !cancelled.has(x.id))
     .reduce((a, x) => a + (x.quantity || 1), 0);
   const trashedEvents = store.data.events.filter((x) => !!x.trashedAt);
@@ -483,6 +522,7 @@ export default function ArenaApp() {
     e.mode !== "solo"
       ? e.squads.find((x) => x.id === selectedSquad) || e.squads[0]
       : undefined;
+  const members = squadView ? (summary?.contributions[squadView.id] ?? squadContribution(e, squadView.id)) : [];
   const navItem = (item: { id: Page; label: string; icon: typeof Home }) => {
     const Icon = item.icon;
     return (
@@ -531,7 +571,7 @@ export default function ArenaApp() {
         </p>
       )}
       <div
-        inert={store.matchBusy}
+        inert={store.matchBusy || store.eventBusy}
         aria-busy={store.matchBusy}
         className="arena-root min-h-screen"
       >
@@ -1015,7 +1055,7 @@ export default function ArenaApp() {
                                   accept: "Reset timer",
                                 })
                               )
-                                store.resetTimer();
+                                if (await store.requireFull()) store.resetTimer();
                             }}
                           >
                             <RotateCcw size={18} />
@@ -1098,7 +1138,7 @@ export default function ArenaApp() {
                         </div>
                         <div>
                           <span>Riwayat transaksi</span>
-                          <b>{e.entries.length}</b>
+                          <b>{summary?.count ?? e.entries.length}</b>
                         </div>
                       </div>
                       {admin && (
@@ -1302,7 +1342,7 @@ export default function ArenaApp() {
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
-                                {squadContribution(e, squadView.id).map(
+                                {members.map(
                                   (member) => (
                                     <tr key={member.id}>
                                       <td className="px-4 py-3 font-semibold text-slate-800">
@@ -1323,7 +1363,7 @@ export default function ArenaApp() {
                                 )}
                               </tbody>
                             </table>
-                            {!squadContribution(e, squadView.id).length && (
+                            {!members.length && (
                               <p className="p-4 text-sm text-slate-500">
                                 Tim ini belum memiliki anggota.
                               </p>
@@ -1359,14 +1399,14 @@ export default function ArenaApp() {
                         >
                           <ShieldCheck size={15} /> Audit Skor
                         </button>
-                        {historyLimit > 6 && <button className="text-action" onClick={() => setHistory({eventId: e.id, limit: 6})}>
+                        {historyLimit > 6 && <button className="text-action" onClick={() => setHistory({key: "", rows: [], cancelled: [], limit: 6})}>
                           Lebih sedikit
                         </button>}
                       </div>
                     </div>
                     {e.entries.length ? (
                       <div className="activity-list p-[0_23px_12px]">
-                        {e.entries.slice(0, historyLimit).map((item) => (
+                        {rows.map((item) => (
                           <div
                             className="activity-item flex items-center gap-[12px] [border-bottom:1px_solid_#f0f3f9] p-[13px_0]"
                             key={item.id}
@@ -1452,8 +1492,8 @@ export default function ArenaApp() {
                             </div>
                           </div>
                         ))}
-                        {historyLimit < e.entries.length && (
-                          <button className="text-action" onClick={() => setHistory({eventId: e.id, limit: historyLimit + 25})}>
+                        {rows.length < (summary?.count ?? e.entries.length) && (
+                          <button className="text-action" disabled={loadingHistory} onClick={loadMore}>
                             Muat lebih banyak
                           </button>
                         )}
@@ -1527,6 +1567,7 @@ export default function ArenaApp() {
                       {finished.slice(0, 3).map((x) => (
                         <EventTile
                           key={x.id}
+                          ranks={store.summaries[x.id]?.ranking}
                           e={x}
                           onOpen={() => select(x.id)}
                           admin={admin}
@@ -1780,6 +1821,7 @@ export default function ArenaApp() {
                       .map((x) => (
                         <EventTile
                           key={x.id}
+                          ranks={store.summaries[x.id]?.ranking}
                           e={x}
                           admin={admin}
                           onOpen={() => select(x.id)}
@@ -2113,12 +2155,13 @@ export default function ArenaApp() {
           <div className="floating-tools fixed z-[25] right-[18px] bottom-[16px] bg-white [border:1px_solid_#e2eaf6] shadow-[0_12px_35px_#243d6a20] rounded-[11px] p-[6px] flex gap-[5px]">
             <button
               title="Export semua turnamen ke JSON"
-              onClick={() =>
-                downloadArena(
-                  store.data,
+              onClick={async () => {
+                const full = await store.requireFull();
+                if (full) downloadArena(
+                  full,
                   `weji-arena-backup-${new Date().toISOString().slice(0, 10)}.json`,
-                )
-              }
+                );
+              }}
             >
               <Download size={17} />
               <span>Backup</span>

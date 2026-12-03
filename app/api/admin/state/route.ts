@@ -1,3 +1,4 @@
+import { dashboardSnapshot, historyPage } from "@/lib/admin-dashboard";
 import { readLimitedText, sameOrigin } from "@/lib/request-security";
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
@@ -11,11 +12,21 @@ const denied = () =>
     { error: "Akses panitia diperlukan" },
     { status: 401, headers: { "Cache-Control": "no-store" } },
   );
-export async function GET() {
+export async function GET(request: NextRequest) {
   if (!(await isAdminAuthenticated())) return denied();
   try {
     const snapshot = await getArenaSnapshot();
-    return NextResponse.json(snapshot, {
+    const query = request.nextUrl.searchParams;
+    if (query.get("view") === "history") {
+      if (String(snapshot.revision) !== query.get("revision"))
+        return NextResponse.json({ error: "Riwayat berubah." }, {status: 409});
+      const offset = Number(query.get("offset"));
+      const event = snapshot.data.events.find(e => e.id === query.get("event"));
+      if (!event || !Number.isSafeInteger(offset) || offset < 0)
+        return NextResponse.json({error: "Halaman riwayat tidak valid."}, {status: 400});
+      return NextResponse.json(historyPage(event.entries, offset), {headers: {"Cache-Control": "private, no-store"}});
+    }
+    return NextResponse.json(query.get("view") === "dashboard" ? dashboardSnapshot(snapshot) : snapshot, {
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
