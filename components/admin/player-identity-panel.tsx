@@ -190,6 +190,22 @@ export function PlayerIdentityPanel({ dirty }: { dirty: boolean }) {
         <button
           className={secondary}
           disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              const result = await request({ action: "refresh-stale" });
+              await load();
+              window.dispatchEvent(new Event("weji:identity-updated"));
+              setMessage(
+                `Profil Roblox diperbarui: ${result.updated}. Gagal: ${result.failed}.`,
+              );
+            })
+          }
+        >
+          <RefreshCw size={16} /> Perbarui profil lama
+        </button>
+        <button
+          className={secondary}
+          disabled={busy}
           onClick={() => void run(load)}
         >
           <RefreshCw size={16} /> Muat ulang

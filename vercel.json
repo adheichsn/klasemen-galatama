@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/api/cron/roblox-profiles", "schedule": "0 3 * * *" }
+  ]
+}

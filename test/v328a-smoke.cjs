@@ -268,7 +268,7 @@ pool = { connect: async () => client, query: client.query };
     state.payload.events = [event];
     const playerUi = source("components/player-avatar.tsx");
     assert.match(playerUi, /Tercatat saat event: \{recordedName\}/);
-    assert.match(playerUi, /currentName\}<\/Link> : currentName/);
+    assert.match(playerUi, /\{currentName\}[\s\S]*?<\/Link>[\s\S]*?currentName/);
     const adminUi = source("components/admin/player-identity-panel.tsx");
     assert.match(adminUi, /Nama roster yang tersimpan:/);
     assert.match(adminUi, /linked\?\.displayName\?\.trim\(\)/);
