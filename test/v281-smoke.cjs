@@ -55,7 +55,7 @@ const client = fs.readFileSync(
 );
 assert.match(
   client,
-  /(?:window\.)?setInterval\(\s*\(\)\s*=>\s*queueRefresh\(0\)/,
+  /(?:window\.)?setInterval\(\s*\(\)\s*=>\s*(?:queueRefresh\(0\)|void checkRevision\(\))/,
 );
 assert.match(client, /visibilitychange/);
 assert.match(client, /next\.onerror = retry/);
@@ -76,8 +76,8 @@ assert.match(broker, /broadcastStatus\(false\)/);
 assert.match(broker, /reconnectSoon/);
 
 async function exerciseStream() {
-  let listener = () => { };
-  let status = () => { };
+  let listener = () => {};
+  let status = () => {};
   let unsubscribed = 0;
   let visibility = true;
   const { GET } = load("app/api/public/stream/route.ts", {

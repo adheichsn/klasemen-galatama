@@ -1,5 +1,6 @@
 /** Pure live-view policies shared by the browser and regression tests. */
-export const FALLBACK_POLL_MS = 15_000;
+export const FALLBACK_POLL_MS = 10_000;
+export const ADMIN_POLL_MS = 10_000;
 export const LIVE_RETRY_BASE_MS = 1_000;
 export const LIVE_RETRY_MAX_MS = 30_000;
 
@@ -34,4 +35,25 @@ export function makeClockAnchor(
 }
 export function clockFromAnchor(anchor: ClockAnchor, monoNow: number): number {
   return anchor.serverAtMs + Math.max(0, monoNow - anchor.observedMonoMs);
+}
+
+/** Validate untrusted revision probes; never trigger refresh on malformed data. */
+export function usableRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Only refetch the expensive server-rendered page when database data changed. */
+export function usablePublicVersion(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d+:\d+:\d+$/.test(value) &&
+    value.length <= 100
+  );
+}
+
+export function revisionChanged(
+  previous: string | number | null,
+  current: string | number,
+): boolean {
+  return previous === null || current !== previous;
 }

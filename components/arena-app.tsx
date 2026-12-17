@@ -277,8 +277,7 @@ function AdminClock({ event: e }: { event: ArenaEvent }) {
         <span>COUNTDOWN TIMER</span>
         <strong>{timeLabel(remaining)}</strong>
         <div>
-          Durasi {fmt(e.timer.durationSec / 60)} menit •{" "}
-          {e.mode.toUpperCase()}
+          Durasi {fmt(e.timer.durationSec / 60)} menit • {e.mode.toUpperCase()}
         </div>
         <div
           className="mt-3 h-2 w-full overflow-hidden rounded-full bg-blue-100"
@@ -294,8 +293,7 @@ function AdminClock({ event: e }: { event: ArenaEvent }) {
         {e.historical && (
           <p className="mt-2 text-xs font-bold text-blue-700">
             Arsip historis · pertandingan asli{" "}
-            {e.eventDate || "belum diberi tanggal"} · tidak
-            memakai timer LIVE
+            {e.eventDate || "belum diberi tanggal"} · tidak memakai timer LIVE
           </p>
         )}
         {e.status === "finished" && (
@@ -336,33 +334,53 @@ export default function ArenaApp() {
   const [notice, setNotice] = useState("");
   const summary = store.summaries[e.id];
   const historyKey = JSON.stringify([e.id, store.revision]);
-  const [history, setHistory] = useState({ key: "", rows: [] as ArenaEvent["entries"], cancelled: [] as string[], limit: 6 });
+  const [history, setHistory] = useState({
+    key: "",
+    rows: [] as ArenaEvent["entries"],
+    cancelled: [] as string[],
+    limit: 6,
+  });
   const historyLock = useRef(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentPage = history.key === historyKey ? history : undefined;
   const historyLimit = currentPage?.limit ?? 6;
-  const rows = summary ? [...e.entries, ...(currentPage?.rows || [])] : e.entries.slice(0, historyLimit);
+  const rows = summary
+    ? [...e.entries, ...(currentPage?.rows || [])]
+    : e.entries.slice(0, historyLimit);
   const loadMore = async () => {
     if (historyLock.current) return;
     const limit = historyLimit + 25;
     if (!summary) {
-      setHistory({key: historyKey, rows: [], cancelled: [], limit});
+      setHistory({ key: historyKey, rows: [], cancelled: [], limit });
       return;
     }
     historyLock.current = true;
     setLoadingHistory(true);
     try {
-      const query = new URLSearchParams({view: "history", event: e.id, revision: String(store.revision), offset: String(rows.length)});
-      const response = await fetch("/api/admin/state?" + query, {cache: "no-store"});
+      const query = new URLSearchParams({
+        view: "history",
+        event: e.id,
+        revision: String(store.revision),
+        offset: String(rows.length),
+      });
+      const response = await fetch("/api/admin/state?" + query, {
+        cache: "no-store",
+      });
       if (response.status === 409) {
         await store.requireFull();
-        setNotice("Riwayat berubah. Periksa daftar terbaru sebelum melanjutkan.");
+        setNotice(
+          "Riwayat berubah. Periksa daftar terbaru sebelum melanjutkan.",
+        );
         return;
       }
       if (!response.ok) throw new Error();
       const page = await response.json();
-      setHistory({key: historyKey, limit, rows: [...(currentPage?.rows || []), ...page.rows],
-        cancelled: [...(currentPage?.cancelled || []), ...page.cancelled]});
+      setHistory({
+        key: historyKey,
+        limit,
+        rows: [...(currentPage?.rows || []), ...page.rows],
+        cancelled: [...(currentPage?.cancelled || []), ...page.cancelled],
+      });
     } catch {
       setNotice("Riwayat belum termuat. Coba lagi.");
     } finally {
@@ -496,14 +514,21 @@ export default function ArenaApp() {
   const found = ranking.filter((p) =>
     `${p.name} ${p.subtitle}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const totalScore = summary?.points ?? e.entries.reduce((a, b) => a + b.delta, 0);
+  const totalScore =
+    summary?.points ?? e.entries.reduce((a, b) => a + b.delta, 0);
   const cancelled = new Set(
     e.entries.filter((x) => x.reversesEntryId).map((x) => x.reversesEntryId),
   );
-  for (const id of [...(summary?.cancelled || []), ...(currentPage?.cancelled || [])]) cancelled.add(id);
-  const catchCount = summary?.catches ?? e.entries
-    .filter((x) => x.kind === "catch" && !cancelled.has(x.id))
-    .reduce((a, x) => a + (x.quantity || 1), 0);
+  for (const id of [
+    ...(summary?.cancelled || []),
+    ...(currentPage?.cancelled || []),
+  ])
+    cancelled.add(id);
+  const catchCount =
+    summary?.catches ??
+    e.entries
+      .filter((x) => x.kind === "catch" && !cancelled.has(x.id))
+      .reduce((a, x) => a + (x.quantity || 1), 0);
   const trashedEvents = store.data.events.filter((x) => !!x.trashedAt);
   const finished = store.data.events.filter(
     (x) => !x.trashedAt && x.status === "finished" && (admin || x.published),
@@ -522,7 +547,10 @@ export default function ArenaApp() {
     e.mode !== "solo"
       ? e.squads.find((x) => x.id === selectedSquad) || e.squads[0]
       : undefined;
-  const members = squadView ? (summary?.contributions[squadView.id] ?? squadContribution(e, squadView.id)) : [];
+  const members = squadView
+    ? (summary?.contributions[squadView.id] ??
+      squadContribution(e, squadView.id))
+    : [];
   const navItem = (item: { id: Page; label: string; icon: typeof Home }) => {
     const Icon = item.icon;
     return (
@@ -682,7 +710,12 @@ export default function ArenaApp() {
               </a>
               <button
                 className="btn inline-flex items-center justify-center gap-[9px] [border:1px_solid_transparent] rounded-[10px] min-h-[41px] p-[0_16px] whitespace-nowrap text-[12px] font-extrabold [transition:background_.2s,_transform_.2s,_box-shadow_.2s] primary"
-                disabled={!store.dirty || store.saving || store.eventBusy}
+                disabled={
+                  !store.dirty ||
+                  store.saving ||
+                  store.eventBusy ||
+                  store.staleRevision !== null
+                }
                 onClick={() => void store.save()}
               >
                 <CheckCircle2 size={16} />
@@ -750,6 +783,43 @@ export default function ArenaApp() {
               <div className="notice p-[12px_15px] bg-[#eef5ff] [border:1px_solid_#d8e6ff] text-[#3263a9] rounded-[10px] flex items-center gap-[10px] text-[12px] leading-[1.6] warning">
                 <Info size={18} /> Ada perubahan yang belum dikirim ke server.
                 Klik <b>Simpan ke Server</b> sebelum membagikan klasemen.
+              </div>
+            )}
+            {store.staleRevision !== null && (
+              <div
+                role="alert"
+                className="mb-[18px] flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900"
+              >
+                <Info size={18} />
+                <span className="flex-1">
+                  Data pertandingan telah berubah di browser panitia lain.
+                  {store.dirty
+                    ? " Perubahan lokal belum tersimpan. Muat ulang hanya setelah membackup pekerjaanmu."
+                    : " Muat data server terbaru sebelum melanjutkan."}
+                </span>
+                <button
+                  className="rounded-lg bg-amber-700 px-3 py-2 font-bold text-white hover:bg-amber-800"
+                  disabled={store.saving || store.eventBusy || store.matchBusy}
+                  onClick={async () => {
+                    if (
+                      store.dirty &&
+                      !(await ask({
+                        title: "Muat ulang data server?",
+                        description:
+                          "Perubahan lokal yang belum disimpan akan dibuang. Simpan cadangan terlebih dahulu jika diperlukan.",
+                        accept: "Muat data server",
+                        destructive: true,
+                      }))
+                    )
+                      return;
+                    if (!(await store.reloadServer()))
+                      setNotice(
+                        "Tidak dapat memuat revisi terbaru. Coba lagi.",
+                      );
+                  }}
+                >
+                  Muat data terbaru
+                </button>
               </div>
             )}
             {store.saveError && (
@@ -1055,7 +1125,8 @@ export default function ArenaApp() {
                                   accept: "Reset timer",
                                 })
                               )
-                                if (await store.requireFull()) store.resetTimer();
+                                if (await store.requireFull())
+                                  store.resetTimer();
                             }}
                           >
                             <RotateCcw size={18} />
@@ -1342,25 +1413,23 @@ export default function ArenaApp() {
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
-                                {members.map(
-                                  (member) => (
-                                    <tr key={member.id}>
-                                      <td className="px-4 py-3 font-semibold text-slate-800">
-                                        <PlayerIdentity
-                                          target={avatarTarget(e, member.id)}
-                                          name={member.name}
-                                          size="sm"
-                                        />
-                                      </td>
-                                      <td className="px-4 py-3 text-slate-600">
-                                        {fmt(member.catches)} ikan
-                                      </td>
-                                      <td className="px-4 py-3 text-right font-extrabold text-blue-700">
-                                        {fmt(member.points)} PTS
-                                      </td>
-                                    </tr>
-                                  ),
-                                )}
+                                {members.map((member) => (
+                                  <tr key={member.id}>
+                                    <td className="px-4 py-3 font-semibold text-slate-800">
+                                      <PlayerIdentity
+                                        target={avatarTarget(e, member.id)}
+                                        name={member.name}
+                                        size="sm"
+                                      />
+                                    </td>
+                                    <td className="px-4 py-3 text-slate-600">
+                                      {fmt(member.catches)} ikan
+                                    </td>
+                                    <td className="px-4 py-3 text-right font-extrabold text-blue-700">
+                                      {fmt(member.points)} PTS
+                                    </td>
+                                  </tr>
+                                ))}
                               </tbody>
                             </table>
                             {!members.length && (
@@ -1399,9 +1468,21 @@ export default function ArenaApp() {
                         >
                           <ShieldCheck size={15} /> Audit Skor
                         </button>
-                        {historyLimit > 6 && <button className="text-action" onClick={() => setHistory({key: "", rows: [], cancelled: [], limit: 6})}>
-                          Lebih sedikit
-                        </button>}
+                        {historyLimit > 6 && (
+                          <button
+                            className="text-action"
+                            onClick={() =>
+                              setHistory({
+                                key: "",
+                                rows: [],
+                                cancelled: [],
+                                limit: 6,
+                              })
+                            }
+                          >
+                            Lebih sedikit
+                          </button>
+                        )}
                       </div>
                     </div>
                     {e.entries.length ? (
@@ -1493,7 +1574,11 @@ export default function ArenaApp() {
                           </div>
                         ))}
                         {rows.length < (summary?.count ?? e.entries.length) && (
-                          <button className="text-action" disabled={loadingHistory} onClick={loadMore}>
+                          <button
+                            className="text-action"
+                            disabled={loadingHistory}
+                            onClick={loadMore}
+                          >
                             Muat lebih banyak
                           </button>
                         )}
@@ -2157,10 +2242,11 @@ export default function ArenaApp() {
               title="Export semua turnamen ke JSON"
               onClick={async () => {
                 const full = await store.requireFull();
-                if (full) downloadArena(
-                  full,
-                  `weji-arena-backup-${new Date().toISOString().slice(0, 10)}.json`,
-                );
+                if (full)
+                  downloadArena(
+                    full,
+                    `weji-arena-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                  );
               }}
             >
               <Download size={17} />

@@ -23,6 +23,7 @@ import {
   migrateLegacy,
 } from "@/lib/arena-storage";
 import { isReversed, secondsLeft, validPoints } from "@/lib/arena-utils";
+import { ADMIN_POLL_MS, usableRevision } from "@/lib/realtime-policy";
 import {
   addRosterMember,
   addRosterSquad,
@@ -55,10 +56,22 @@ export function useArena() {
   const [eventBusy, setEventBusy] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [staleRevision, setStaleRevision] = useState<number | null>(null);
   const hydrated = useRef(false);
   const skipDirtyEffect = useRef(false);
   const dataRef = useRef(data);
   const persistedEntryIds = useRef(new Set<string>());
+  // Stable monitor state: updated on each render without recreating the poll
+  // interval whenever a user types inside the builder.
+  const monitorRef = useRef({
+    data,
+    revision,
+    dirty,
+    saving,
+    eventBusy,
+    compact,
+  });
+  monitorRef.current = { data, revision, dirty, saving, eventBusy, compact };
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
@@ -76,8 +89,11 @@ export function useArena() {
               ? "Sesi panitia habis. Login ulang."
               : "Tidak bisa terhubung ke database. Pastikan DATABASE_URL dan db/schema.sql sudah disiapkan.",
           );
-        const snapshot: { data: unknown; revision: number; summaries: DashboardSummaries } =
-          await response.json();
+        const snapshot: {
+          data: unknown;
+          revision: number;
+          summaries: DashboardSummaries;
+        } = await response.json();
         if (
           !validArena(snapshot.data) ||
           !snapshot.data.events.length ||
@@ -132,7 +148,15 @@ export function useArena() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   const save = async () => {
-    if (compact || !ready || saving || eventBusy || !dirty) return false;
+    if (
+      compact ||
+      !ready ||
+      saving ||
+      eventBusy ||
+      !dirty ||
+      staleRevision !== null
+    )
+      return false;
     const snapshot = dataRef.current;
     setSaving(true);
     setSaveError("");
@@ -147,6 +171,7 @@ export function useArena() {
       if (!response.ok)
         throw new Error(result.error || "Gagal menyimpan data.");
       setRevision(result.revision);
+      setStaleRevision(null);
       if (dataRef.current === snapshot && validArena(result.data)) {
         // Use canonical server timestamps (not the browser clock) after Save.
         skipDirtyEffect.current = true;
@@ -169,6 +194,147 @@ export function useArena() {
       setSaving(false);
     }
   };
+  const matchLock = useRef(false);
+  /** Apply a committed server snapshot without flagging it as a local edit. */
+  const acceptRemoteSnapshot = (snapshot: {
+    data: ArenaData;
+    revision: number;
+    summaries?: DashboardSummaries;
+  }) => {
+    const selectedId = dataRef.current.activeEventId;
+    const selectedStillExists = snapshot.data.events.some(
+      (event) => event.id === selectedId && !event.trashedAt,
+    );
+    const next = selectedStillExists
+      ? { ...snapshot.data, activeEventId: selectedId }
+      : snapshot.data;
+    skipDirtyEffect.current = true;
+    dataRef.current = next;
+    persistedEntryIds.current = new Set(
+      next.events.flatMap((event) => event.entries.map((entry) => entry.id)),
+    );
+    setData(next);
+    setSummaries(snapshot.summaries ?? {});
+    setRevision(snapshot.revision);
+    setStaleRevision(null);
+    setDirty(false);
+    setSaveError("");
+  };
+  /** Explicitly discards local edits only after the user confirms in UI. */
+  const reloadServer = async (): Promise<boolean> => {
+    if (saving || eventBusy || matchLock.current) return false;
+    setEventBusy(true);
+    try {
+      const response = await fetch(
+        compact ? "/api/admin/state?view=dashboard" : "/api/admin/state",
+        { cache: "no-store", credentials: "same-origin" },
+      );
+      if (!response.ok) throw new Error();
+      const payload = await response.json();
+      if (!validArena(payload.data) || !usableRevision(payload.revision))
+        throw new Error();
+      acceptRemoteSnapshot(payload);
+      return true;
+    } catch {
+      setSaveError("Gagal memuat data terbaru dari server. Coba lagi.");
+      return false;
+    } finally {
+      setEventBusy(false);
+    }
+  };
+  // Dashboard reflects scoring performed in another admin browser.
+  // NEVER replace a local unsaved builder edit with another browser's data.
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    let busy = false;
+    let suspended = false;
+    const probe = async () => {
+      if (disposed || suspended || busy) return;
+      busy = true;
+      try {
+        const response = await fetch("/api/admin/revision", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!response.ok || disposed) return;
+        const payload: unknown = await response.json();
+        const nextRevision = (payload as { revision?: unknown })?.revision;
+        if (!usableRevision(nextRevision)) return;
+        const current = monitorRef.current;
+        if (nextRevision === current.revision) {
+          // A notification racing with our own successful save is not a conflict.
+          setStaleRevision(null);
+          return;
+        }
+        if (
+          current.dirty ||
+          current.saving ||
+          current.eventBusy ||
+          matchLock.current
+        ) {
+          setStaleRevision(nextRevision);
+          return;
+        }
+        const fresh = await fetch(
+          current.compact
+            ? "/api/admin/state?view=dashboard"
+            : "/api/admin/state",
+          { cache: "no-store", credentials: "same-origin" },
+        );
+        if (!fresh.ok) return;
+        const snapshot = await fresh.json();
+        if (
+          disposed ||
+          !validArena(snapshot.data) ||
+          !usableRevision(snapshot.revision)
+        )
+          return;
+        const latest = monitorRef.current;
+        // A user edit, mode switch, save or new revision started meanwhile.
+        if (
+          latest.data !== current.data ||
+          latest.dirty ||
+          latest.saving ||
+          latest.eventBusy ||
+          latest.revision !== current.revision ||
+          matchLock.current
+        ) {
+          if (nextRevision !== latest.revision) setStaleRevision(nextRevision);
+          return;
+        }
+        acceptRemoteSnapshot(snapshot);
+      } catch {
+        // Transient offline/database failures must not destroy local edits.
+      } finally {
+        busy = false;
+      }
+    };
+    const onResume = () => {
+      suspended = false;
+      void probe();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void probe();
+    };
+    const onHide = () => {
+      suspended = true;
+    };
+    const timer = window.setInterval(() => void probe(), ADMIN_POLL_MS);
+    window.addEventListener("online", onResume);
+    window.addEventListener("pageshow", onResume);
+    window.addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    void probe();
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", onResume);
+      window.removeEventListener("pageshow", onResume);
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [ready]);
   const restoreBrowserBackup = () => {
     if (typeof window === "undefined") return false;
     try {
@@ -189,7 +355,6 @@ export function useArena() {
   };
   const active =
     data.events.find((e) => e.id === data.activeEventId) || data.events[0];
-  const matchLock = useRef(false);
   const pendingMatch = useRef<{
     key: string;
     revision: number;
@@ -197,6 +362,8 @@ export function useArena() {
   } | null>(null);
   const [matchBusy, setMatchBusy] = useState(false);
   const runMatch = async (command: LiveCommand): Promise<string | null> => {
+    if (staleRevision !== null)
+      return "Data pertandingan sudah berubah. Muat data terbaru terlebih dahulu.";
     if (dirty) return "Simpan perubahan konfigurasi terlebih dahulu.";
     if (!ready || saving || eventBusy || matchLock.current)
       return "Tunggu proses sebelumnya selesai.";
@@ -210,17 +377,20 @@ export function useArena() {
     matchLock.current = true;
     setMatchBusy(true);
     try {
-      const response = await fetch(compact ? "/api/admin/match?view=dashboard" : "/api/admin/match", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          eventId: active.id,
-          revision,
-          operationId: operation.operationId,
-          command,
-        }),
-      });
+      const response = await fetch(
+        compact ? "/api/admin/match?view=dashboard" : "/api/admin/match",
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            eventId: active.id,
+            revision,
+            operationId: operation.operationId,
+            command,
+          }),
+        },
+      );
       const result = await response.json();
       if (
         result.snapshot &&
@@ -264,6 +434,7 @@ export function useArena() {
         setData(updated);
         setRevision(result.revision);
       }
+      if (result.snapshot || response.ok) setStaleRevision(null);
       if (response.status < 500) pendingMatch.current = null;
       if (!response.ok) return result.error || "Aksi belum tersimpan.";
       setSaveError("");
@@ -284,11 +455,17 @@ export function useArena() {
       const response = await fetch("/api/admin/state", { cache: "no-store" });
       if (!response.ok) throw new Error();
       const snapshot = await response.json();
-      if (!validArena(snapshot.data) || !Number.isSafeInteger(snapshot.revision)) throw new Error();
+      if (
+        !validArena(snapshot.data) ||
+        !Number.isSafeInteger(snapshot.revision)
+      )
+        throw new Error();
       const next: ArenaData = snapshot.data;
       skipDirtyEffect.current = true;
       dataRef.current = next;
-      persistedEntryIds.current = new Set(next.events.flatMap(e => e.entries.map(row => row.id)));
+      persistedEntryIds.current = new Set(
+        next.events.flatMap((e) => e.entries.map((row) => row.id)),
+      );
       setRevision(snapshot.revision);
       setSummaries({});
       setData(next);
@@ -315,7 +492,7 @@ export function useArena() {
     if (id === data.activeEventId || !data.events.some((e) => e.id === id))
       return;
     skipDirtyEffect.current = true;
-    setData(prev => ({ ...prev, activeEventId: id }));
+    setData((prev) => ({ ...prev, activeEventId: id }));
   };
   const create = (mode: EventMode = "solo") => {
     const e = newEvent(`Galatama ${mode.toUpperCase()} Baru`, mode);
@@ -418,6 +595,7 @@ export function useArena() {
       setData(result.data);
       dataRef.current = result.data;
       setRevision(result.revision as number);
+      setStaleRevision(null);
       persistedEntryIds.current = new Set(
         result.data.events.flatMap((ev: ArenaEvent) =>
           ev.entries.map((entry: ScoreEntry) => entry.id),
@@ -475,6 +653,7 @@ export function useArena() {
       dataRef.current = result.data;
       setData(result.data);
       setRevision(result.revision as number);
+      setStaleRevision(null);
       persistedEntryIds.current = new Set(
         result.data.events.flatMap((ev: ArenaEvent) =>
           ev.entries.map((entry: ScoreEntry) => entry.id),
@@ -958,7 +1137,8 @@ export function useArena() {
     return true;
   };
   return {
-    summaries, requireFull,
+    summaries,
+    requireFull,
     allowConfirmedExit: () => {
       confirmedExit.current = true;
     },
@@ -972,6 +1152,8 @@ export function useArena() {
     eventBusy,
     connectionError,
     saveError,
+    staleRevision,
+    reloadServer,
     save,
     restoreBrowserBackup,
     setActive,

@@ -167,7 +167,7 @@ assert.match(auto, /new EventSource/);
 
 assert.match(
   auto,
-  /(?:window\.)?setInterval\(\s*(?:refresh\b|\(\)\s*=>\s*queueRefresh\()/
+  /(?:window\.)?setInterval\(\s*(?:refresh\b|\(\)\s*=>\s*(?:queueRefresh\(|void checkRevision\())/,
 );
 
 const spectator = fs.readFileSync(

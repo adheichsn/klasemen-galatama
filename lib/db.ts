@@ -113,8 +113,8 @@ export async function getDatabaseHealth() {
     security.every((row) => row.rls && !row.api_access);
   const size = tables?.state_ready
     ? await db().query<{ snapshot_bytes: number }>(
-      "SELECT coalesce(max(octet_length(payload::text)),0)::integer AS snapshot_bytes FROM public.weji_arena_state",
-    )
+        "SELECT coalesce(max(octet_length(payload::text)),0)::integer AS snapshot_bytes FROM public.weji_arena_state",
+      )
     : null;
   const snapshotBytes = size?.rows[0]?.snapshot_bytes ?? 0;
   return {
@@ -125,6 +125,39 @@ export async function getDatabaseHealth() {
     snapshotBytes,
     snapshotSizeWarning: snapshotBytes >= 3_000_000,
   };
+}
+
+/** Tiny revision check for multi-tab admin and public monitors. No JSON payload. */
+export async function getArenaRevision(): Promise<number> {
+  const result = await db().query<{ revision: number }>(
+    "SELECT revision FROM weji_arena_state WHERE id = 1",
+  );
+  return result.rows[0]?.revision ?? 0;
+}
+
+/** Public monitors must not query revision metadata for unpublished events. */
+export async function getPublishedEventRevision(
+  eventId: string,
+): Promise<string | null> {
+  const result = await db().query<{ version: string; visible: boolean }>(
+    `SELECT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(payload->'events') AS items(event)
+      WHERE event->>'id' = $1
+        AND event->'published' = 'true'::jsonb
+        AND COALESCE(event->>'trashedAt', '') = ''
+    ) AS visible,
+    concat_ws(':', revision::text,
+      COALESCE((SELECT floor(extract(epoch FROM max(p.refreshed_at)) * 1000)::bigint::text
+        FROM public.weji_arena_player_links l
+        JOIN public.weji_arena_players p ON p.roblox_id = l.roblox_id
+        WHERE l.event_id = $1), '0'),
+      COALESCE((SELECT max(a.id)::text
+        FROM public.weji_arena_identity_audit a WHERE a.event_id = $1), '0')
+    ) AS version
+    FROM weji_arena_state WHERE id = 1`,
+    [eventId],
+  );
+  return result.rows[0]?.visible ? result.rows[0].version : null;
 }
 
 export type ArenaSnapshot = { data: ArenaData; revision: number };
@@ -144,7 +177,7 @@ export async function getPublicEvents(eventId?: string) {
          AND COALESCE(event->>'trashedAt', '') = '' LIMIT 1`,
       [eventId],
     );
-    return projectPublicEvents(result.rows.map(row => row.event));
+    return projectPublicEvents(result.rows.map((row) => row.event));
   }
   const { data } = await getArenaSnapshot();
   return projectPublicEvents(data.events);
@@ -190,13 +223,13 @@ export async function saveArenaSnapshot(
     const result =
       expectedRevision === 0
         ? await client.query<{ revision: number }>(
-          "INSERT INTO weji_arena_state (id, revision, payload, updated_at) VALUES (1, 1, $1::jsonb, now()) ON CONFLICT (id) DO NOTHING RETURNING revision",
-          [JSON.stringify(safeValue)],
-        )
+            "INSERT INTO weji_arena_state (id, revision, payload, updated_at) VALUES (1, 1, $1::jsonb, now()) ON CONFLICT (id) DO NOTHING RETURNING revision",
+            [JSON.stringify(safeValue)],
+          )
         : await client.query<{ revision: number }>(
-          "UPDATE weji_arena_state SET revision = revision + 1, payload = $1::jsonb, updated_at = now() WHERE id = 1 AND revision = $2 RETURNING revision",
-          [JSON.stringify(safeValue), expectedRevision],
-        );
+            "UPDATE weji_arena_state SET revision = revision + 1, payload = $1::jsonb, updated_at = now() WHERE id = 1 AND revision = $2 RETURNING revision",
+            [JSON.stringify(safeValue), expectedRevision],
+          );
     if (!result.rowCount) {
       await client.query("ROLLBACK");
       return { ok: false, conflict: true };
@@ -221,7 +254,9 @@ export async function saveArenaSnapshot(
           change.entryId ?? null,
           change.participantId ?? null,
           change.delta ?? null,
-          JSON.stringify(operationId ? { ...change.details, operationId } : change.details),
+          JSON.stringify(
+            operationId ? { ...change.details, operationId } : change.details,
+          ),
         ],
       );
     }
@@ -397,7 +432,11 @@ export async function changeEventLifecycle(
   }
 }
 
-export async function committedMatchAction(revision: number, eventId: string, operationId: string) {
+export async function committedMatchAction(
+  revision: number,
+  eventId: string,
+  operationId: string,
+) {
   const result = await db().query(
     "SELECT 1 FROM weji_arena_score_audit WHERE event_id = $1 AND revision = $2 AND details->>'operationId' = $3 LIMIT 1",
     [eventId, revision, operationId],

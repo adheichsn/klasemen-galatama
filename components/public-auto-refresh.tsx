@@ -2,13 +2,19 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Radio, WifiOff } from "lucide-react";
-import { FALLBACK_POLL_MS, reconnectDelay } from "@/lib/realtime-policy";
+import { Radio, RefreshCw, WifiOff } from "lucide-react";
+import {
+  FALLBACK_POLL_MS,
+  reconnectDelay,
+  revisionChanged,
+  usablePublicVersion,
+} from "@/lib/realtime-policy";
 
 /**
- * LISTEN/NOTIFY is a low-latency hint, not the source of truth. Fresh scores are
- * always fetched through the filtered public server page. Event monitors keep
- * polling even when SSE is healthy, so missed hints / serverless restarts recover.
+ * Serverless LISTEN is only a best-effort hint. The public revision endpoint is
+ * the durable fallback: a small SELECT instead of an entire RSC page refresh.
+ * Even when a second browser is in the background or SSE is disconnected, the
+ * next permitted poll/visibility recovery checks for committed database changes.
  */
 export default function PublicAutoRefresh({
   eventId,
@@ -23,19 +29,22 @@ export default function PublicAutoRefresh({
 }) {
   const router = useRouter();
   const [connected, setConnected] = useState(false);
+  const [pollHealthy, setPollHealthy] = useState(true);
 
   useEffect(() => {
     let alive = true;
+    let suspended = false;
     let source: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight: AbortController | null = null;
     let retries = 0;
     let lastRefresh = 0;
+    let knownRevision: string | null = null;
+    let hiddenEventNotified = false;
     const visible = () => document.visibilityState === "visible";
-
-    let suspended = false;
-    // A spectator window may be covered by the admin window throughout a match.
     const monitoring = () => alive && !suspended && (!!eventId || visible());
+
     const refresh = () => {
       refreshTimer = null;
       if (!monitoring()) return;
@@ -44,7 +53,8 @@ export default function PublicAutoRefresh({
     };
     const queueRefresh = (delayMs = 0) => {
       if (!monitoring()) return;
-      const wait = Math.max(delayMs, 900 - (Date.now() - lastRefresh));
+      // Coalesce simultaneous SSE / polling / recovery hints.
+      const wait = Math.max(delayMs, 1000 - (Date.now() - lastRefresh));
       if (wait <= 0) {
         if (refreshTimer) clearTimeout(refreshTimer);
         refresh();
@@ -52,6 +62,56 @@ export default function PublicAutoRefresh({
         refreshTimer = setTimeout(refresh, wait);
       }
     };
+
+    async function checkRevision(forceRefresh = false) {
+      if (!monitoring()) return;
+      if (!eventId) {
+        // Error pages without an event ID have no inexpensive revision scope.
+        queueRefresh(0);
+        return;
+      }
+      if (inFlight) return;
+      const controller = new AbortController();
+      inFlight = controller;
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      try {
+        const response = await fetch(
+          `/api/public/revision?eventId=${encodeURIComponent(eventId)}`,
+          { cache: "no-store", signal: controller.signal },
+        );
+        if (!alive || suspended || controller.signal.aborted) return;
+        if (response.status === 404) {
+          // A formerly public event was unpublished or moved to Trash.
+          if (!hiddenEventNotified) {
+            hiddenEventNotified = true;
+            queueRefresh(0);
+          }
+          return;
+        }
+        if (!response.ok) {
+          setPollHealthy(false);
+          return;
+        }
+        const payload: unknown = await response.json();
+        const revision = (payload as { version?: unknown })?.version;
+        if (!usablePublicVersion(revision)) {
+          setPollHealthy(false);
+          return;
+        }
+        setPollHealthy(true);
+        hiddenEventNotified = false;
+        // On first load, refresh once to close the SSR -> subscription gap.
+        const changed = revisionChanged(knownRevision, revision);
+        knownRevision = revision;
+        if (changed || forceRefresh) queueRefresh(0);
+      } catch {
+        if (alive && !suspended && !controller.signal.aborted)
+          setPollHealthy(false);
+      } finally {
+        clearTimeout(timeout);
+        if (inFlight === controller) inFlight = null;
+      }
+    }
 
     const closeSource = () => {
       const previous = source;
@@ -82,15 +142,17 @@ export default function PublicAutoRefresh({
         if (!alive || source !== next) return;
         retries = 0;
         setConnected(true);
-        // Catch any updates missed between SSR and the successful subscription.
-        queueRefresh(0);
+        // The broker may have missed events during startup: verify revision.
+        void checkRevision();
       });
       next.addEventListener("update", () => {
-        if (source === next) queueRefresh(0);
+        if (source !== next) return;
+        // Identity notifications may arrive without a tournament JSON revision.
+        void checkRevision(true);
       });
       next.addEventListener("degraded", () => {
         if (alive && source === next) setConnected(false);
-        // Keep this SSE open: the broker may reconnect without changing HTTP.
+        // Keep the stream: the database broker may reconnect in-place.
       });
       const retry = () => {
         if (!alive || source !== next) return;
@@ -104,15 +166,13 @@ export default function PublicAutoRefresh({
         }, delay);
       };
       next.addEventListener("reconnect", retry);
-      // Own the retry lifecycle instead of allowing EventSource to issue rapid
-      // native retries on failing endpoints or short-lived serverless functions.
       next.onerror = retry;
     };
 
     const recover = () => {
       if (!monitoring()) return;
       clearRetry();
-      queueRefresh(0);
+      void checkRevision();
       connect();
     };
     const onVisibilityChange = () => {
@@ -122,6 +182,7 @@ export default function PublicAutoRefresh({
       suspended = true;
       closeSource();
       clearRetry();
+      if (inFlight) inFlight.abort();
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
       setConnected(false);
@@ -130,25 +191,34 @@ export default function PublicAutoRefresh({
       suspended = false;
       recover();
     };
+    const onOffline = () => {
+      setConnected(false);
+      setPollHealthy(false);
+      closeSource();
+    };
     const poll = window.setInterval(
-      () => queueRefresh(0),
+      () => void checkRevision(),
       Math.max(5000, intervalMs),
     );
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("online", recover);
+    window.addEventListener("offline", onOffline);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("pagehide", onPageHide);
+    void checkRevision();
     connect();
     return () => {
       alive = false;
       closeSource();
       clearRetry();
+      if (inFlight) inFlight.abort();
       if (refreshTimer) clearTimeout(refreshTimer);
       window.clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", recover);
+      window.removeEventListener("offline", onOffline);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("pagehide", onPageHide);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [eventId, intervalMs, router, streamingEnabled]);
 
@@ -159,12 +229,16 @@ export default function PublicAutoRefresh({
     >
       {streamingEnabled && connected ? (
         <Radio size={13} className="text-emerald-400" />
+      ) : pollHealthy ? (
+        <RefreshCw size={13} className="text-blue-500" />
       ) : (
         <WifiOff size={13} className="opacity-70" />
       )}
       {streamingEnabled && connected
-        ? "Terhubung | update otomatis"
-        : `Mode cadangan | refresh ${Math.round(Math.max(5000, intervalMs) / 1000)} detik`}
+        ? "Live tersambung | sinkron otomatis"
+        : pollHealthy
+          ? `Sinkron otomatis | cek ${Math.round(Math.max(5000, intervalMs) / 1000)} detik`
+          : "Koneksi terputus | mencoba kembali"}
     </span>
   );
 }
@@ -172,7 +246,9 @@ export default function PublicAutoRefresh({
 export function PublicEventUnavailable() {
   return (
     <main className="mx-auto max-w-lg space-y-3 p-6">
-      <h1 className="text-lg font-bold">Data pertandingan sementara tidak tersedia</h1>
+      <h1 className="text-lg font-bold">
+        Data pertandingan sementara tidak tersedia
+      </h1>
       <p>Halaman ini akan mencoba terhubung kembali secara otomatis.</p>
       <PublicAutoRefresh streamingEnabled={false} />
     </main>

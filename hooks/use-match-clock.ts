@@ -18,6 +18,7 @@ export function useMatchClock(id: string, enabled = true) {
     setSynced(false);
     let active = true;
     let syncSequence = 0;
+    let pending: AbortController | null = null;
     const initialMono = performance.now();
     anchorRef.current = { serverAtMs: Date.now(), observedMonoMs: initialMono };
     const tick = () => {
@@ -27,25 +28,33 @@ export function useMatchClock(id: string, enabled = true) {
     tick();
 
     async function syncClock() {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || pending) return;
       const seq = ++syncSequence;
+      const controller = new AbortController();
+      pending = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
       const sent = performance.now();
       try {
         const response = await fetch("/api/public/time", {
           cache: "no-store",
+          signal: controller.signal,
         });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error("Time service unavailable");
         const payload: unknown = await response.json();
         const received = performance.now();
         const serverTime = (payload as { serverTime?: unknown })?.serverTime;
-        if (typeof serverTime !== "number") return;
+        if (typeof serverTime !== "number") throw new Error("Invalid clock");
         const anchor = makeClockAnchor(serverTime, sent, received);
         if (!active || seq !== syncSequence || !anchor) return;
         anchorRef.current = anchor;
         setSynced(true);
         tick();
       } catch {
-        // Keep the last good anchor, or local monotonic estimate if offline.
+        // Continue estimating from the last monotonic anchor while offline.
+        if (active && seq === syncSequence) setSynced(false);
+      } finally {
+        window.clearTimeout(timeout);
+        if (pending === controller) pending = null;
       }
     }
 
@@ -58,13 +67,21 @@ export function useMatchClock(id: string, enabled = true) {
         void syncClock();
       }
     };
+    const onOffline = () => setSynced(false);
+    window.addEventListener("online", onVisible);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("pageshow", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
       syncSequence++;
+      if (pending) pending.abort();
       window.clearInterval(ticker);
       window.clearInterval(resync);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("pageshow", onVisible);
     };
   }, [id, enabled]);
 
