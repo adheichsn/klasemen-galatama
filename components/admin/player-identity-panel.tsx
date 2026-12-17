@@ -157,8 +157,14 @@ export function PlayerIdentityPanel({ dirty }: { dirty: boolean }) {
           : {}),
       });
       setCandidate(null);
-      setMessage("Identitas tersimpan di server. Skor tetap utuh.");
       await load();
+      // Refresh any other mounted admin avatar views without rewriting scores.
+      window.dispatchEvent(new Event("weji:identity-updated"));
+      setMessage(
+        action === "link"
+          ? "Profil Roblox berhasil diperbarui. Nama Roblox terbaru menjadi nama tampilan; nama roster saat event tetap tersimpan."
+          : "Hubungan Roblox dilepas. Catatan skor dan nama roster tetap utuh.",
+      );
     });
   };
   const registry = (index?.players ?? []).filter((p) =>
@@ -256,16 +262,29 @@ export function PlayerIdentityPanel({ dirty }: { dirty: boolean }) {
                 onChange={(e) => pickTarget(e.target.value)}
               >
                 <option value="">Pilih peserta</option>
-                {event?.participants.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} {p.username ? `(@${p.username})` : ""}{" "}
-                    {p.stale
-                      ? "— Periksa ulang"
-                      : p.robloxId
-                        ? "— Terhubung"
-                        : ""}
-                  </option>
-                ))}
+                {event?.participants.map((p) => {
+                  const linked =
+                    !p.stale && p.robloxId
+                      ? index.players.find(
+                          (profile) => profile.robloxId === p.robloxId,
+                        )
+                      : undefined;
+                  const preferred =
+                    linked?.displayName?.trim() || linked?.username || p.name;
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {preferred} {p.username ? `(@${p.username})` : ""}
+                      {linked && preferred !== p.name
+                        ? ` | Roster: ${p.name}`
+                        : ""}{" "}
+                      {p.stale
+                        ? "— Periksa ulang"
+                        : p.robloxId
+                          ? "— Terhubung"
+                          : ""}
+                    </option>
+                  );
+                })}
               </select>
             </label>
             {event && (
@@ -284,10 +303,20 @@ export function PlayerIdentityPanel({ dirty }: { dirty: boolean }) {
               </p>
             )}
             {current && (
-              <ProfileCard
-                key={current.robloxId + current.refreshedAt}
-                profile={current}
-              />
+              <div className="grid gap-2">
+                <ProfileCard
+                  key={current.robloxId + current.refreshedAt}
+                  profile={current}
+                />
+                {current.displayName !== selected?.name && (
+                  <p className="text-xs text-slate-600">
+                    Nama roster yang tersimpan:{" "}
+                    <strong>{selected?.name}</strong>. Profil Roblox terbaru
+                    tampil sebagai nama utama di website. Arsip dan poin tidak
+                    diubah.
+                  </p>
+                )}
+              </div>
             )}
             {selected?.robloxId && (
               <button
