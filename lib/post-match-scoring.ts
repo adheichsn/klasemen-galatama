@@ -7,8 +7,8 @@ export function matchCutoffMs(
   now = Date.now(),
 ): number | null {
   if (event.status !== "live" && event.status !== "finished") return null;
-  const saved = event.matchCutoffAt && Date.parse(event.matchCutoffAt);
-  if (saved !== undefined && Number.isFinite(saved)) return saved;
+  const saved = event.matchCutoffAt ? Date.parse(event.matchCutoffAt) : null;
+  if (saved !== null && Number.isFinite(saved)) return saved;
   if (event.timer.runningSince !== null) {
     const deadline = event.timer.runningSince + event.timer.remainingSec * 1000;
     return now >= deadline ? deadline : null;
