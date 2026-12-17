@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { ArenaStore } from "@/hooks/use-arena";
 import { fmt } from "@/lib/arena-utils";
+import { awaitingFinalization, matchCutoffMs } from "@/lib/post-match-scoring";
 import { calculateCatch, completeDuoRoster } from "@/lib/arena-rules";
 import {
   Dialog,
@@ -52,6 +53,8 @@ export default function ScoreModal({
   const [bonuses, setBonuses] = useState<string[]>([]);
   const [qty, setQty] = useState("1");
   const [catchRef, setCatchRef] = useState("");
+  const [caughtLocal, setCaughtLocal] = useState("");
+  const [verifiedBeforeDeadline, setVerifiedBeforeDeadline] = useState(false);
   const submissionLock = useRef(false);
   const [kind, setKind] = useState<"catch" | "manual">("catch");
   const [manual, setManual] = useState("");
@@ -61,6 +64,21 @@ export default function ScoreModal({
   const quantity = Number(qty);
   const calculated = calculateCatch(e, fish, bonuses, quantity);
   const activeBonuses = e.bonuses.filter((bonus) => bonus.enabled);
+  const postMatch = !e.historical && awaitingFinalization(e);
+  const caughtAt = caughtLocal ? new Date(caughtLocal) : null;
+  const cutoff = postMatch ? matchCutoffMs(e) : null;
+  const caughtAtValid =
+    !caughtLocal ||
+    (caughtAt !== null &&
+      Number.isFinite(caughtAt.getTime()) &&
+      caughtAt.getTime() >= Date.parse(e.startedAt || "") &&
+      caughtAt.getTime() <= Date.now() &&
+      (cutoff === null || caughtAt.getTime() <= cutoff));
+  const lateEvidenceValid =
+    verifiedBeforeDeadline &&
+    (!catchRef.trim() ||
+      (catchRef.trim().length >= 2 && catchRef.trim().length <= 80)) &&
+    caughtAtValid;
   const chosen = e.fish.find((f) => f.id === fish);
   const roster = useMemo(() => {
     const teams = new Map(e.squads.map((team) => [team.id, team.name]));
@@ -133,7 +151,10 @@ export default function ScoreModal({
     (e.status === "live" || (e.historical && e.status === "draft")) &&
     (kind === "catch"
       ? !!calculated &&
-        (e.historical || (remaining > 0 && e.timer.runningSince !== null))
+        (e.historical ||
+          (postMatch
+            ? lateEvidenceValid
+            : remaining > 0 && e.timer.runningSince !== null))
       : manualValid);
 
   const submit = async (keepOpen: boolean) => {
@@ -144,7 +165,7 @@ export default function ScoreModal({
         kind === "catch" &&
           !e.historical &&
           (remaining === 0 || e.timer.runningSince === null)
-          ? "Timer harus berjalan dan belum habis untuk mencatat tangkapan. Koreksi manual tersedia sebelum finalisasi."
+          ? "Untuk rekap akhir, konfirmasi bahwa ikan diperoleh sebelum timer habis. Referensi bukti dan waktu tangkapan tidak wajib."
           : "Pilih peserta dan lengkapi data. Arsip historis bisa diisi saat Draft; turnamen biasa harus LIVE.",
       );
       return;
@@ -164,20 +185,23 @@ export default function ScoreModal({
         return;
       }
       const summary = store.summaries[e.id];
-      const recentTime = summary?.recent[catchKey(player, fish, quantity, bonuses)] ?? 0;
-      const recentDuplicate = summary ? Date.now() - recentTime < 45_000 : e.entries.some(
-        (entry) =>
-          entry.kind === "catch" &&
-          entry.participantId === player &&
-          entry.fishId === fish &&
-          entry.quantity === quantity &&
-          (entry.bonuses || [])
-            .map((b) => b.id)
-            .sort()
-            .join("|") === [...bonuses].sort().join("|") &&
-          Date.now() - new Date(entry.createdAt).getTime() < 45_000 &&
-          !e.entries.some((item) => item.reversesEntryId === entry.id),
-      );
+      const recentTime =
+        summary?.recent[catchKey(player, fish, quantity, bonuses)] ?? 0;
+      const recentDuplicate = summary
+        ? Date.now() - recentTime < 45_000
+        : e.entries.some(
+            (entry) =>
+              entry.kind === "catch" &&
+              entry.participantId === player &&
+              entry.fishId === fish &&
+              entry.quantity === quantity &&
+              (entry.bonuses || [])
+                .map((b) => b.id)
+                .sort()
+                .join("|") === [...bonuses].sort().join("|") &&
+              Date.now() - new Date(entry.createdAt).getTime() < 45_000 &&
+              !e.entries.some((item) => item.reversesEntryId === entry.id),
+          );
       if (
         recentDuplicate &&
         !catchRef.trim() &&
@@ -208,6 +232,12 @@ export default function ScoreModal({
                 bonuses,
                 quantity,
                 reference: catchRef.trim(),
+                ...(postMatch
+                  ? {
+                      verifiedBeforeDeadline,
+                      ...(caughtAt ? { caughtAt: caughtAt.toISOString() } : {}),
+                    }
+                  : {}),
               }
             : { kind, player, points: Number(manual), reason: reason.trim() },
         );
@@ -230,6 +260,8 @@ export default function ScoreModal({
     setBonuses([]);
     setQty("1");
     setCatchRef("");
+    setCaughtLocal("");
+    setVerifiedBeforeDeadline(false);
   };
 
   return (
@@ -308,19 +340,20 @@ export default function ScoreModal({
                   </button>
                 ))}
               </div>
-              {kind === "catch" && e.status === "live" && !e.historical && remaining === 0 && (
-                <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                  <strong>Waktu pertandingan habis. Isianmu masih tersedia.</strong>
-                  <p>Untuk ikan yang sudah didapat sebelum waktu habis, lengkapi isian lalu tinjau koreksi sebelum finalisasi. Koreksi menambah poin saja. Periksa riwayat jika pengiriman sebelumnya belum terkonfirmasi.</p>
-                  <button type="button" disabled={!calculated || !selected || !calculated.delta || store.matchBusy}
-                    className={actionStyle} onClick={() => {
-                      if (!calculated) return;
-                      const details = [calculated.fish.name + " ×" + quantity, ...calculated.bonuses.map(b => b.name), catchRef.trim()].filter(Boolean);
-                      setManual(String(calculated.delta));
-                      setReason(("Laporan sebelum waktu habis: " + details.join(", ")).slice(0, 300));
-                      setKind("manual");
-                      setError("");
-                    }}>Tinjau koreksi poin</button>
+              {postMatch && (
+                <section
+                  role="status"
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+                >
+                  <strong>
+                    00:00 — Menunggu finalisasi dan rekap tangkapan.
+                  </strong>
+                  <p className="mt-1 text-xs leading-5">
+                    Catat hanya ikan yang diperoleh sebelum batas waktu.
+                    Referensi bukti tidak wajib; admin bertanggung jawab
+                    memverifikasi kelayakan tangkapan. Skor dapat dikoreksi atau
+                    dibatalkan sampai Finish.
+                  </p>
                 </section>
               )}
               {savedMessage && (
@@ -480,6 +513,45 @@ export default function ScoreModal({
                       ikan sama tetap boleh dicatat.
                     </span>
                   </label>
+                  {postMatch && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+                      <label className={labelStyle}>
+                        Waktu ikan ditangkap (opsional)
+                        <input
+                          type="datetime-local"
+                          value={caughtLocal}
+                          onChange={(ev) => setCaughtLocal(ev.target.value)}
+                          className={inputStyle}
+                        />
+                      </label>
+                      <p className="text-xs leading-5 text-amber-900">
+                        Waktu tangkapan boleh dikosongkan. Jika ada catatan
+                        waktu yang bisa dipercaya, masukkan di sini. Waktu input
+                        admin selalu dicatat oleh server secara terpisah.
+                      </p>
+                      {!caughtAtValid && (
+                        <p
+                          role="alert"
+                          className="text-xs font-bold text-red-700"
+                        >
+                          Waktu di luar rentang pertandingan atau lebih baru
+                          dari jam server.
+                        </p>
+                      )}
+                      <label className="flex items-start gap-2 text-xs font-semibold leading-5 text-amber-900">
+                        <input
+                          type="checkbox"
+                          className="mt-1 size-4 accent-blue-600"
+                          checked={verifiedBeforeDeadline}
+                          onChange={(ev) =>
+                            setVerifiedBeforeDeadline(ev.target.checked)
+                          }
+                        />
+                        Saya mengonfirmasi ikan ini diperoleh sebelum timer
+                        mencapai 00:00 dan layak masuk rekap.
+                      </label>
+                    </div>
+                  )}
                   <div className="rounded-2xl border border-blue-100 bg-[#f8faff] p-4">
                     <p className="mb-3 flex items-center gap-2 text-xs font-extrabold text-[#42669d]">
                       <Sparkles size={17} /> Bonus poin aktif
@@ -582,7 +654,9 @@ export default function ScoreModal({
                   ? "Klik Simpan ke Server untuk menyimpan perubahan arsip."
                   : store.matchBusy
                     ? "Menunggu konfirmasi server…"
-                    : "Tangkapan langsung dikirim saat ditambahkan. Waktu penerimaan mengikuti server."}
+                    : postMatch
+                      ? "Rekap akhir akan tersimpan sebagai tangkapan terverifikasi. Waktu input disimpan terpisah oleh server."
+                      : "Tangkapan langsung dikirim saat ditambahkan. Waktu penerimaan mengikuti server."}
               </p>
             </div>
           </div>

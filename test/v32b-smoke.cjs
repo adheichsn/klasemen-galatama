@@ -210,7 +210,7 @@ assert.equal(JSON.stringify(standings(a)), rankingBefore);
   const api = source("app/api/admin/player-identity/route.ts");
   assert.match(
     api,
-    /if \(!\(await isAdminAuthenticated\(\)\)\).*401[\s\S]*searchParams\.get\("view"\) === "avatars"/,
+    /if \(!\(await isAdminAuthenticated\(\)\)\)[\s\S]*?401[\s\S]*searchParams\.get\("view"\) === "avatars"/,
   );
   assert.match(api, /private, no-store/);
   for (const f of [

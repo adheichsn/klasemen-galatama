@@ -46,6 +46,10 @@ export type ScoreEntry = {
   reversesEntryId?: string;
   /** Optional, unique evidence/receipt reference within this tournament. */
   catchRef?: string;
+  /** Optional actual catch time provided from evidence, separate from createdAt (server input time). */
+  caughtAt?: string;
+  /** Explicitly audited admin-verified after-timeout catch. */
+  postMatch?: boolean;
 };
 export type MatchTimer = {
   durationSec: number;
@@ -92,6 +96,8 @@ export type ArenaEvent = {
   /** First start timestamp (kept when pausing/resuming). */
   startedAt?: string;
   finishedAt?: string;
+  /** Server-controlled exact countdown cutoff. Optional for legacy events. */
+  matchCutoffAt?: string;
 };
 export type ArenaData = {
   version: 2;

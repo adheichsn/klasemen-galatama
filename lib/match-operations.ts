@@ -1,6 +1,7 @@
 import { sameJson } from "./json-equal";
 import type { ArenaData, ArenaEvent } from "./arena-types";
 import { secondsLeft } from "./arena-utils";
+import { awaitingFinalization, matchCutoffMs } from "./post-match-scoring";
 import { tournamentReadiness } from "./tournament-readiness";
 
 /** Operations deliberately keep ArenaData V2 and its PostgreSQL schema unchanged. */
@@ -25,8 +26,12 @@ export function startMatch(event: ArenaEvent, now = Date.now()): ArenaEvent {
 }
 
 export function pauseMatch(event: ArenaEvent, now = Date.now()): ArenaEvent {
-  if (event.status !== "live" || event.timer.runningSince === null)
-    return event;
+  if (
+    event.status !== "live" ||
+    event.timer.runningSince === null ||
+    awaitingFinalization(event, now)
+  )
+    return event; // Expired timer is already zero; keep its exact cutoff anchor.
   return {
     ...event,
     timer: {
@@ -52,10 +57,16 @@ export function resumeMatch(event: ArenaEvent, now = Date.now()): ArenaEvent {
 
 export function finishMatch(event: ArenaEvent, now = Date.now()): ArenaEvent {
   if (event.status !== "live") return event;
+  const cutoff = awaitingFinalization(event, now)
+    ? matchCutoffMs(event, now)
+    : null;
   return {
     ...event,
     status: "finished",
     finishedAt: new Date(now).toISOString(),
+    ...(cutoff !== null
+      ? { matchCutoffAt: new Date(cutoff).toISOString() }
+      : {}),
     timer: {
       ...event.timer,
       remainingSec: secondsLeft(event.timer, now),
@@ -108,9 +119,7 @@ export function validateMatchTransition(
         } = e;
         return locked;
       };
-      if (
-        !sameJson(stripPresentation(old), stripPresentation(current))
-      ) {
+      if (!sameJson(stripPresentation(old), stripPresentation(current))) {
         return `Hasil final ${old.title} terkunci. Hanya publikasi dan banner yang boleh diubah.`;
       }
     } else if (

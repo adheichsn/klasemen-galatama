@@ -2,6 +2,7 @@ import { sameJson as same } from "./json-equal";
 import type { ArenaData, ArenaEvent, ScoreEntry } from "./arena-types";
 import { calculateCatch } from "./arena-rules";
 import { secondsLeft } from "./arena-utils";
+import { matchCutoffMs, validateLateCatch } from "./post-match-scoring";
 import { validateRosterChange } from "./roster-management";
 import { validateHistoricalDraft } from "./historical-entry";
 
@@ -14,13 +15,13 @@ export type ScoreAuditChange = {
   eventId: string;
   eventTitle: string;
   action:
-  | "catch"
-  | "manual"
-  | "reversal"
-  | "start"
-  | "pause"
-  | "resume"
-  | "finish";
+    | "catch"
+    | "manual"
+    | "reversal"
+    | "start"
+    | "pause"
+    | "resume"
+    | "finish";
   entryId?: string;
   participantId?: string;
   delta?: number;
@@ -106,6 +107,7 @@ export function prepareSnapshot(
         event.timer.runningSince !== null ||
         event.startedAt ||
         event.finishedAt ||
+        event.matchCutoffAt ||
         event.historicalRecordedAt ||
         event.historicalPodium ||
         (event.historical && (event.published || event.featured))
@@ -183,6 +185,7 @@ export function prepareSnapshot(
         event.timer.runningSince !== null ||
         event.startedAt ||
         event.finishedAt ||
+        event.matchCutoffAt ||
         event.historicalRecordedAt ||
         event.historicalPodium ||
         (event.historical && (event.published || event.featured))
@@ -208,6 +211,7 @@ export function prepareSnapshot(
         );
       event.startedAt = new Date(now).toISOString();
       event.finishedAt = undefined;
+      event.matchCutoffAt = undefined;
       event.timer = {
         durationSec: event.timer.durationSec,
         remainingSec: event.timer.durationSec,
@@ -234,6 +238,18 @@ export function prepareSnapshot(
     const wasRunning = oldTimer.runningSince !== null;
     const clientRunning = event.timer.runningSince !== null;
     const authoritativeRemaining = secondsLeft(oldTimer, now);
+    // Immutable deadline: the client cannot invent or move the cutoff.
+    const oldCutoff = matchCutoffMs(before, now);
+    if (
+      event.matchCutoffAt !== before.matchCutoffAt &&
+      event.matchCutoffAt !==
+        (oldCutoff !== null ? new Date(oldCutoff).toISOString() : undefined)
+    )
+      return fail(`Batas waktu ${event.title} ditentukan oleh server.`);
+    event.matchCutoffAt =
+      oldCutoff !== null
+        ? new Date(oldCutoff).toISOString()
+        : before.matchCutoffAt;
     if (event.status === "finished") {
       // Finalization must be a separate, deliberately reviewed save. Do NOT
       // allow tampering with an existing entry/rule/roster in the same write.
@@ -358,10 +374,30 @@ export function prepareSnapshot(
           `Peserta atau snapshot squad pada transaksi ${entry.id} tidak valid.`,
         );
       if (entry.kind === "catch") {
-        if (!wasRunning || !clientRunning || authoritativeRemaining <= 0)
-          return fail(
-            `Tangkapan baru hanya bisa disimpan saat timer ${event.title} berjalan dan belum habis.`,
+        const late = authoritativeRemaining <= 0;
+        if (late) {
+          if (!entry.postMatch)
+            return fail(
+              "Tangkapan biasa hanya bisa masuk saat timer belum habis; gunakan alur rekap akhir admin.",
+            );
+          const evidenceError = validateLateCatch(
+            before,
+            entry.caughtAt,
+            entry.catchRef,
+            true,
+            now,
           );
+          if (evidenceError) return fail(evidenceError);
+        } else if (
+          !wasRunning ||
+          !clientRunning ||
+          entry.postMatch ||
+          entry.caughtAt
+        ) {
+          return fail(
+            `Tangkapan baru hanya bisa disimpan saat timer ${event.title} berjalan.`,
+          );
+        }
         const result = calculateCatch(
           event,
           entry.fishId || "",
@@ -401,7 +437,7 @@ export function prepareSnapshot(
           entry.delta !== -original.delta ||
           entry.participantId !== original.participantId ||
           (entry.squadId ?? null) !==
-          (original.squadId ?? player.squadId ?? null)
+            (original.squadId ?? player.squadId ?? null)
         )
           return fail(
             `Pembatalan ${entry.id} harus merujuk transaksi tersimpan yang belum pernah dibatalkan.`,
@@ -418,6 +454,9 @@ export function prepareSnapshot(
           fishName: entry.fishName || "",
           reference: entry.catchRef || "",
           reversesEntryId: entry.reversesEntryId || "",
+          postMatch: entry.postMatch ? "true" : "false",
+          caughtAt: entry.caughtAt || "",
+          verifiedBy: entry.postMatch ? "panitia" : "",
         },
         entry,
       );

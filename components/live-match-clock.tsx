@@ -5,7 +5,11 @@ import type { ArenaEvent } from "@/lib/arena-types";
 import { secondsLeft, timeLabel } from "@/lib/arena-utils";
 import { useMatchClock } from "@/hooks/use-match-clock";
 /** The match is driven by saved server timestamps, never by this display. */
-export default function LiveMatchClock({ event }: { event: Pick<ArenaEvent, "id" | "status" | "timer"> }) {
+export default function LiveMatchClock({
+  event,
+}: {
+  event: Pick<ArenaEvent, "id" | "status" | "timer">;
+}) {
   const { now, synced } = useMatchClock(event.id);
   const left = now === null ? null : secondsLeft(event.timer, now);
   const percent = Math.max(
@@ -13,7 +17,7 @@ export default function LiveMatchClock({ event }: { event: Pick<ArenaEvent, "id"
     Math.min(
       100,
       (100 * (left ?? event.timer.remainingSec)) /
-      Math.max(event.timer.durationSec, 1),
+        Math.max(event.timer.durationSec, 1),
     ),
   );
   const isFinal = event.status === "finished";
@@ -40,7 +44,7 @@ export default function LiveMatchClock({ event }: { event: Pick<ArenaEvent, "id"
             {isFinal
               ? "HASIL FINAL • TERKUNCI"
               : isExpired
-                ? "WAKTU HABIS"
+                ? "MENUNGGU FINALISASI"
                 : isPaused
                   ? "PERTANDINGAN DI-PAUSE"
                   : "LIVE MATCH TIMER"}
@@ -48,9 +52,11 @@ export default function LiveMatchClock({ event }: { event: Pick<ArenaEvent, "id"
           <p className="mt-1 text-xs text-slate-500">
             {isFinal
               ? "Peringkat dan poin akhir telah diarsipkan."
-              : synced
-                ? "Countdown tersinkron dengan jam server."
-                : "Menggunakan perkiraan jam perangkat sampai server tersambung."}
+              : isExpired
+                ? "Pertandingan berakhir. Panitia masih dapat merekap tangkapan lama sebelum Finish."
+                : synced
+                  ? "Countdown tersinkron dengan jam server."
+                  : "Menggunakan perkiraan jam perangkat sampai server tersambung."}
           </p>
         </div>
         <div

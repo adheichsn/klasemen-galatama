@@ -60,7 +60,10 @@ export function validArena(x: unknown): x is ArenaData {
         !(e.tieBonusId === null || isString(e.tieBonusId)) ||
         !isString(e.createdAt) ||
         (e.startedAt !== undefined && !isString(e.startedAt)) ||
-        (e.finishedAt !== undefined && !isString(e.finishedAt))
+        (e.finishedAt !== undefined && !isString(e.finishedAt)) ||
+        (e.matchCutoffAt !== undefined &&
+          (!isString(e.matchCutoffAt) ||
+            !Number.isFinite(Date.parse(e.matchCutoffAt))))
       )
         return false;
       if (
@@ -162,6 +165,14 @@ export function validArena(x: unknown): x is ArenaData {
             (!isString(v.catchRef) || v.catchRef.length > 80)
           )
             return false;
+          if (
+            v.caughtAt !== undefined &&
+            (!isString(v.caughtAt) ||
+              v.caughtAt.length > 40 ||
+              !Number.isFinite(Date.parse(v.caughtAt)))
+          )
+            return false;
+          if (v.postMatch !== undefined && !isBool(v.postMatch)) return false;
           if (v.reversesEntryId !== undefined && !isString(v.reversesEntryId))
             return false;
           if (

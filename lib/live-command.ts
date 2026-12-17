@@ -1,6 +1,11 @@
 import type { ArenaEvent, ScoreEntry } from "./arena-types";
 import { calculateCatch } from "./arena-rules";
 import {
+  awaitingFinalization,
+  matchCutoffMs,
+  validateLateCatch,
+} from "./post-match-scoring";
+import {
   startMatch,
   finishMatch,
   pauseMatch,
@@ -10,13 +15,15 @@ import {
 export type LiveCommand =
   | { kind: "start" | "pause" | "resume" | "finish" }
   | {
-    kind: "catch";
-    player: string;
-    fish: string;
-    bonuses: string[];
-    quantity: number;
-    reference: string;
-  }
+      kind: "catch";
+      player: string;
+      fish: string;
+      bonuses: string[];
+      quantity: number;
+      reference: string;
+      caughtAt?: string;
+      verifiedBeforeDeadline?: boolean;
+    }
   | { kind: "manual"; player: string; points: number; reason: string }
   | { kind: "reverse"; entryId: string };
 
@@ -37,7 +44,10 @@ export function validCommand(value: unknown): value is LiveCommand {
         Array.isArray(c.bonuses) &&
         c.bonuses.every(id) &&
         Number.isSafeInteger(c.quantity) &&
-        typeof c.reference === "string"
+        typeof c.reference === "string" &&
+        (c.caughtAt === undefined || typeof c.caughtAt === "string") &&
+        (c.verifiedBeforeDeadline === undefined ||
+          typeof c.verifiedBeforeDeadline === "boolean")
       );
     case "manual":
       return (
@@ -67,6 +77,8 @@ export function applyLiveCommand(
   if (c.kind === "pause") return pauseMatch(e, now);
   if (c.kind === "resume") return resumeMatch(e, now);
   let entry: ScoreEntry;
+  const postMatch = awaitingFinalization(e, now);
+  const cutoff = postMatch ? matchCutoffMs(e, now) : null;
   const createdAt = new Date(now).toISOString();
   if (c.kind === "reverse") {
     const old = e.entries.find((x) => x.id === c.entryId);
@@ -101,6 +113,17 @@ export function applyLiveCommand(
         description: c.reason.trim(),
       };
     } else {
+      if (
+        postMatch &&
+        validateLateCatch(
+          e,
+          c.caughtAt,
+          c.reference,
+          c.verifiedBeforeDeadline === true,
+          now,
+        )
+      )
+        return null;
       const result = calculateCatch(e, c.fish, c.bonuses, c.quantity);
       if (!result || result.bonuses.length !== c.bonuses.length) return null;
       const { fish, bonuses, delta } = result;
@@ -115,8 +138,17 @@ export function applyLiveCommand(
         bonuses,
         description: `${fish.name} ×${c.quantity}${bonuses.length ? " • " + bonuses.map((b) => b.name).join(", ") : ""}`,
         ...(c.reference.trim() ? { catchRef: c.reference.trim() } : {}),
+        ...(postMatch
+          ? { postMatch: true, ...(c.caughtAt ? { caughtAt: c.caughtAt } : {}) }
+          : {}),
       };
     }
   } else return null;
-  return { ...e, entries: [entry, ...e.entries] };
+  return {
+    ...e,
+    ...(postMatch && cutoff !== null
+      ? { matchCutoffAt: new Date(cutoff).toISOString() }
+      : {}),
+    entries: [entry, ...e.entries],
+  };
 }

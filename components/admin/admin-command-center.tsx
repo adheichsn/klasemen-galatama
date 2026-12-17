@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { ArenaEvent } from "@/lib/arena-types";
 import { tournamentReadiness } from "@/lib/tournament-readiness";
+import { awaitingFinalization } from "@/lib/post-match-scoring";
 
 type Props = {
   event: ArenaEvent;
@@ -29,24 +30,29 @@ export function AdminCommandCenter({
 }: Props) {
   const readiness = tournamentReadiness(event);
   const isLive = event.status === "live";
+  const isReview = awaitingFinalization(event);
   const isHistoricalDraft = !!event.historical && event.status === "draft";
   const guidance = isHistoricalDraft
     ? "Arsip historis: masukkan tangkapan nyata dan hasil poin resmi tanpa menjalankan timer, lalu finalisasi melalui review."
-    : isLive
-      ? "Pertandingan sedang berlangsung. Masukkan tangkapan dan cek konfirmasi skor dari server."
-      : event.status === "finished"
-        ? "Hasil event sudah diarsipkan. Riwayat dan aturan lama tetap tersimpan."
-        : readiness.canStart
-          ? "Roster dan ikan aktif siap. Periksa aturan sebelum memulai pertandingan."
-          : "Persiapkan katalog ikan dan roster peserta sebelum mengaktifkan turnamen.";
+    : isReview
+      ? "Timer 00:00. Rekap ikan yang diperoleh sebelum batas waktu, periksa skor, lalu finalisasi saat siap. Bukti opsional."
+      : isLive
+        ? "Pertandingan sedang berlangsung. Masukkan tangkapan dan cek konfirmasi skor dari server."
+        : event.status === "finished"
+          ? "Hasil event sudah diarsipkan. Riwayat dan aturan lama tetap tersimpan."
+          : readiness.canStart
+            ? "Roster dan ikan aktif siap. Periksa aturan sebelum memulai pertandingan."
+            : "Persiapkan katalog ikan dan roster peserta sebelum mengaktifkan turnamen.";
   const actions = [
     {
       label: "Input tangkapan",
       detail: isHistoricalDraft
         ? "Catat skor historis"
-        : isLive
-          ? `Catat skor ${event.mode.toUpperCase()}`
-          : "Tersedia saat event LIVE",
+        : isReview
+          ? "Rekap tangkapan sebelum Finish"
+          : isLive
+            ? `Catat skor ${event.mode.toUpperCase()}`
+            : "Tersedia saat event LIVE",
       icon: Fish,
       onClick: onOpenScore,
       disabled: !isLive && !isHistoricalDraft,
